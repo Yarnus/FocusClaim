@@ -45,9 +45,16 @@ local globalsToClear = {
     "FocusClaimModifierDropdown",
     "FocusClaimChannelDropdown",
     "PlayerFrame",
+    "PartyFrame",
     "PartyMemberFrame5",
+    "CompactPartyFrameMember1",
+    "CompactRaidFrame1",
+    "CompactRaidGroup1Member1",
     "Boss5TargetFrame",
     "TargetFrame",
+    "FocusFrame",
+    "FocusFrameToT",
+    "ClickCastFrames",
     "UUF_Target",
     "UUF_Boss10",
     "EQOLUFTargetFrame",
@@ -130,6 +137,30 @@ local function newFrame(frameType)
 
     function frame:RegisterUnitEvent(event, unit)
         self.events[event] = unit
+    end
+
+    function frame:UnregisterEvent(event)
+        self.events[event] = nil
+    end
+
+    function frame:UnregisterAllEvents()
+        self.events = {}
+    end
+
+    function frame:IsForbidden()
+        return self.forbidden == true
+    end
+
+    function frame:SetFrameLevel(level)
+        self.frameLevel = level
+    end
+
+    function frame:GetFrameLevel()
+        return self.frameLevel or 1
+    end
+
+    function frame:SetClampRectInsets(left, right, top, bottom)
+        self.clampRectInsets = { left, right, top, bottom }
     end
 
     function frame:RegisterForClicks(...)
@@ -445,6 +476,7 @@ test("new settings preserve existing defaults and add a safe cast-bar default", 
     assertEqual(settings.modifier, "shift")
     assertEqual(settings.marker, 8)
     assertEqual(settings.channel, "PARTY")
+    assertEqual(settings.preserveExistingMarker, false)
     assertEqual(settings.castBarEnabled, false)
     assertEqual(settings.castBarLocked, true)
     assertEqual(settings.castBarX, 0)
@@ -463,6 +495,7 @@ test("invalid settings return to supported defaults", function()
         modifier = "meta",
         marker = 9,
         channel = "YELL",
+        preserveExistingMarker = "yes",
         enabled = true,
     })
     local settings = environment.addon:GetSettings()
@@ -470,6 +503,7 @@ test("invalid settings return to supported defaults", function()
     assertEqual(settings.modifier, "shift")
     assertEqual(settings.marker, 8)
     assertEqual(settings.channel, "PARTY")
+    assertEqual(settings.preserveExistingMarker, false)
     assertEqual(settings.castBarEnabled, false)
     assertEqual(settings.castBarLocked, true)
     assertEqual(settings.castBarX, 0)
@@ -582,6 +616,7 @@ test("the default macro has the fixed compact structure", function()
         "/stopmacro [@mouseover,noexists]",
         "/focus [@mouseover,exists]",
         "/tm [@mouseover]8",
+        "/stopmacro [nogroup]",
         "/p My focus {rt8} %f",
     }, "\n")
 
@@ -589,19 +624,20 @@ test("the default macro has the fixed compact structure", function()
     assertEqual(#macroText < 255, true)
 end)
 
-test("the four channel settings only change the final line", function()
+test("the four channel settings guard solo spam and update the callout command", function()
     local environment = loadAddon("enUS")
     local addon = environment.addon
     local settings = addon:GetSettings()
 
     settings.channel = "NONE"
     assertNotContains(addon:BuildFocusMacro(), "My focus")
+    assertNotContains(addon:BuildFocusMacro(), "nogroup")
     settings.channel = "PARTY"
-    assertContains(addon:BuildFocusMacro(), "/p My focus {rt8} %f")
+    assertContains(addon:BuildFocusMacro(), "/stopmacro [nogroup]\n/p My focus {rt8} %f")
     settings.channel = "INSTANCE"
-    assertContains(addon:BuildFocusMacro(), "/i My focus {rt8} %f")
+    assertContains(addon:BuildFocusMacro(), "/stopmacro [nogroup]\n/i My focus {rt8} %f")
     settings.channel = "RAID"
-    assertContains(addon:BuildFocusMacro(), "/ra My focus {rt8} %f")
+    assertContains(addon:BuildFocusMacro(), "/stopmacro [nogroup:raid]\n/ra My focus {rt8} %f")
 end)
 
 test("Simplified Chinese callout includes the focus unit name", function()
@@ -620,6 +656,54 @@ test("Traditional Chinese callout includes the focus unit name", function()
         environment.addon:BuildFocusMacro(),
         "/p 我焦點打斷 {rt8} %f"
     )
+end)
+
+test("preserveExistingMarker uses non-overwriting /tm ~N, keeps old focus marks, and omits fixed icon in callouts", function()
+    local en = loadAddon("enUS", { preserveExistingMarker = true, marker = 4, channel = "PARTY" })
+    local expectedEn = table.concat({
+        "/clearfocus [@mouseover,noexists]",
+        "/stopmacro [@mouseover,noexists]",
+        "/focus [@mouseover,exists]",
+        "/tm [@mouseover]~4",
+        "/stopmacro [nogroup]",
+        "/p My focus %f",
+    }, "\n")
+    assertEqual(en.addon:BuildFocusMacro(), expectedEn)
+    assertNotContains(en.addon:BuildFocusMacro(), "/tm [@focus]0")
+    assertNotContains(en.addon:BuildFocusMacro(), "{rt")
+
+    local cn = loadAddon("zhCN", { preserveExistingMarker = true, marker = 8, channel = "RAID" })
+    assertContains(cn.addon:BuildFocusMacro(), "/tm [@mouseover]~8")
+    assertContains(cn.addon:BuildFocusMacro(), "/stopmacro [nogroup:raid]\n/ra 我焦点打断 %f")
+    assertNotContains(cn.addon:BuildFocusMacro(), "/tm [@focus]0")
+
+    local tw = loadAddon("zhTW", { preserveExistingMarker = true, marker = 8, channel = "NONE" })
+    assertContains(tw.addon:BuildFocusMacro(), "/tm [@mouseover]~8")
+    assertNotContains(tw.addon:BuildFocusMacro(), "我焦點打斷")
+
+    -- Toggling the options checkbox updates settings and refreshes unit-frame bindings.
+    local env = loadAddon("enUS")
+    local frame = newFrame()
+    TargetFrame = frame
+    env.addon:RefreshBindings()
+    assertContains(frame.attributes["shift-macrotext1"], "/tm [@mouseover]8")
+
+    local twCallout = loadAddon("zhTW", { preserveExistingMarker = true, marker = 8, channel = "PARTY" })
+    assertContains(twCallout.addon:BuildFocusMacro(), "/p 我焦點打斷 %f")
+
+    env = loadAddon("enUS")
+    frame = newFrame()
+    TargetFrame = frame
+    env.addon:RefreshBindings()
+    FocusClaimOptionsPanel.scripts.OnShow(FocusClaimOptionsPanel)
+    local check = env.addon.optionControls.preserveExistingMarker.check
+    assertEqual(check:GetChecked(), false)
+    check:SetChecked(true)
+    check.scripts.OnClick(check)
+    assertEqual(env.addon:GetSettings().preserveExistingMarker, true)
+    assertContains(frame.attributes["shift-macrotext1"], "/tm [@mouseover]~8")
+    assertNotContains(frame.attributes["shift-macrotext1"], "/tm [@focus]0")
+    assertContains(frame.attributes["shift-macrotext1"], "/p My focus %f")
 end)
 
 test("cast bar is opt-in and settings changes preserve its shared position", function()
@@ -1147,7 +1231,7 @@ test("a nameplate added out of combat is bound immediately", function()
     assertEqual(plate.attributes["shift-type1"], "macro")
 end)
 
-test("nameplates skipped in combat are bound after combat", function()
+test("nameplates skipped in combat are bound immediately after combat", function()
     local environment = loadAddon("enUS")
     local plate = newFrame()
     environment.nameplateUnits = { nameplate1 = plate }
@@ -1163,11 +1247,220 @@ test("nameplates skipped in combat are bound after combat", function()
 
     environment.inCombat = false
     environment.addon.scripts.OnEvent(environment.addon, "PLAYER_REGEN_ENABLED")
-    assertEqual(#environment.timers, 1)
-    assertEqual(environment.timers[1].delay, 2)
-    environment:RunTimers()
-
+    assertEqual(#environment.timers, 0)
     assertEqual(plate.attributes["shift-type1"], "macro")
+end)
+
+test("leaving combat without pending changes does not refresh bindings", function()
+    local environment = loadAddon("enUS")
+    local frame = newFrame()
+    TargetFrame = frame
+
+    environment.addon:RefreshBindings()
+    local readsAfterRefresh = frame.getAttributeCalls
+    environment.addon.scripts.OnEvent(environment.addon, "PLAYER_REGEN_ENABLED")
+
+    assertEqual(frame.getAttributeCalls, readsAfterRefresh)
+    assertEqual(#environment.timers, 0)
+end)
+
+test("frame providers cover retail Blizzard frames, ClickCastFrames, and skip forbidden frames", function()
+    local environment = loadAddon("enUS")
+    local tot = newFrame()
+    local fot = newFrame()
+    local partyMember = newFrame()
+    local pooledMember = newFrame()
+    local compactParty = newFrame()
+    local compactRaid = newFrame()
+    local compactGroup = newFrame()
+    local clickCast = newFrame()
+    local forbidden = newFrame()
+    forbidden.forbidden = true
+
+    TargetFrame = newFrame()
+    TargetFrame.totFrame = tot
+    FocusFrame = newFrame()
+    FocusFrame.totFrame = fot
+    PartyFrame = {
+        MemberFrame1 = partyMember,
+        PartyMemberFramePool = {
+            EnumerateActive = function()
+                local done = false
+                return function()
+                    if not done then
+                        done = true
+                        return pooledMember
+                    end
+                end
+            end,
+        },
+    }
+    CompactPartyFrameMember1 = compactParty
+    CompactRaidFrame1 = compactRaid
+    CompactRaidGroup1Member1 = compactGroup
+    ClickCastFrames = {
+        [clickCast] = true,
+        [forbidden] = true,
+    }
+    environment.nameplateUnits = { nameplate1 = forbidden }
+
+    environment.addon:RefreshBindings()
+    environment.addon.scripts.OnEvent(
+        environment.addon,
+        "NAME_PLATE_UNIT_ADDED",
+        "nameplate1"
+    )
+
+    local bound = {
+        tot, fot, partyMember, pooledMember,
+        compactParty, compactRaid, compactGroup, clickCast,
+    }
+    for index = 1, #bound do
+        assertEqual(bound[index].attributes["shift-type1"], "macro", "frame " .. index)
+    end
+    assertEqual(forbidden.setAttributeCalls, nil)
+    assertEqual(forbidden.getAttributeCalls, nil)
+end)
+
+test("uninterruptible overlay tracks barTexture progress beneath textLayer", function()
+    local environment = loadAddon("enUS", { castBarEnabled = true })
+    local manager = environment.castBar
+
+    assertEqual(manager.uninterruptibleOverlay.allPoints[1], manager.barTexture)
+    assertEqual(manager.frame.clampRectInsets[1], -24)
+end)
+
+test("stop events match cast kind, ignore unrelated failed casts, and stop stale casts on tick", function()
+    local environment = loadAddon("enUS", { castBarEnabled = true })
+    local manager = environment.castBar
+    environment.knownSpells[1766] = "player"
+    environment.cooldownDuration = newCooldown(true, 0)
+    environment.castInfo = {
+        kind = "channel",
+        name = "Channelled Spell",
+        icon = "channel-icon",
+        notInterruptible = false,
+        duration = newDuration(5, 1, 4),
+    }
+
+    castEvent(environment, "UNIT_SPELLCAST_CHANNEL_START", "focus")
+    assertEqual(manager.frame:IsShown(), true)
+
+    -- Unrelated cast stop / failed events must not kill an active channel.
+    castEvent(environment, "UNIT_SPELLCAST_STOP", "focus")
+    castEvent(environment, "UNIT_SPELLCAST_FAILED", "focus")
+    assertEqual(manager.frame:IsShown(), true)
+    assertEqual(manager.activeKind, "channel")
+
+    -- UNIT_SPELLCAST_INTERRUPTED stops any active cast or channel.
+    castEvent(environment, "UNIT_SPELLCAST_INTERRUPTED", "focus")
+    assertEqual(manager.frame:IsShown(), false)
+
+    -- UNIT_SPELLCAST_FAILED during an active regular cast does not hide it while cast still exists.
+    environment.castInfo.kind = "cast"
+    castEvent(environment, "UNIT_SPELLCAST_START", "focus")
+    assertEqual(manager.frame:IsShown(), true)
+    castEvent(environment, "UNIT_SPELLCAST_FAILED", "focus")
+    assertEqual(manager.frame:IsShown(), true)
+
+    -- When cast data vanishes without a stop event, OnUpdate cleans up the stale bar.
+    environment.castInfo = nil
+    manager.frame.scripts.OnUpdate(manager.frame, 0.2)
+    assertEqual(manager.frame:IsShown(), false)
+    assertEqual(manager.activeKind, nil)
+    assertEqual(manager.frame.scripts.OnUpdate, nil)
+end)
+
+test("cast bar dynamically registers runtime events and avoids rescanning spellbook on cooldown ticks", function()
+    local environment = loadAddon("enUS")
+    local manager = environment.castBar
+
+    -- Disabled by default: zero runtime events registered.
+    assertEqual(next(manager.eventFrame.events), nil)
+
+    FocusClaimSettings = { castBarEnabled = true }
+    environment.addon.scripts.OnEvent(environment.addon, "ADDON_LOADED", "FocusClaim")
+    assertEqual(manager.eventFrame.events.SPELL_UPDATE_COOLDOWN, true)
+    assertEqual(manager.eventFrame.events.UNIT_SPELLCAST_START, "focus")
+
+    local spellBookQueries = 0
+    local originalCheck = C_SpellBook.IsSpellKnownOrInSpellBook
+    C_SpellBook.IsSpellKnownOrInSpellBook = function(spellID, bank)
+        spellBookQueries = spellBookQueries + 1
+        return originalCheck(spellID, bank)
+    end
+    environment.knownSpells[1766] = "player"
+    environment.cooldownDuration = newCooldown(true, 0)
+    environment.castInfo = {
+        kind = "cast",
+        name = "Fireball",
+        icon = "spell-icon",
+        notInterruptible = false,
+        duration = newDuration(3, 1, 2),
+    }
+
+    castEvent(environment, "UNIT_SPELLCAST_START", "focus")
+    local queriesAfterStart = spellBookQueries
+    assertEqual(queriesAfterStart > 0, true)
+
+    castEvent(environment, "SPELL_UPDATE_COOLDOWN")
+    castEvent(environment, "SPELL_UPDATE_USABLE")
+    castEvent(environment, "UNIT_SPELLCAST_DELAYED", "focus")
+    assertEqual(spellBookQueries, queriesAfterStart)
+
+    -- Disabling unregisters all cast bar events.
+    environment.addon:GetSettings().castBarEnabled = false
+    environment.addon:SettingsChanged()
+    assertEqual(next(manager.eventFrame.events), nil)
+end)
+
+test("unlocked preview updates live when neutral color changes and rounds dragged coordinates", function()
+    local environment = loadAddon("enUS", { castBarEnabled = true, castBarLocked = false })
+    local manager = environment.castBar
+    local settings = environment.addon:GetSettings()
+
+    assertEqual(manager.frame:IsShown(), true)
+    settings.castBarColors.unknown = { r = 0.25, g = 0.5, b = 0.75 }
+    manager:ColorsChanged()
+    assertEqual(manager.barTexture.vertexColor[1], 0.25)
+    assertEqual(manager.barTexture.vertexColor[2], 0.5)
+    assertEqual(manager.barTexture.vertexColor[3], 0.75)
+
+    manager.frame.center = { 48.6, -92.4 }
+    manager.frame.scripts.OnDragStart(manager.frame)
+    manager.frame.scripts.OnDragStop(manager.frame)
+    assertEqual(settings.castBarX, 49)
+    assertEqual(settings.castBarY, -92)
+end)
+
+test("legacy spellbook fallback detects pet interrupts and dropdown marks selected option", function()
+    local environment = loadAddon("enUS", { castBarEnabled = true })
+    C_SpellBook = nil
+    IsSpellKnown = function(spellID, isPet)
+        return isPet == true and spellID == 19647
+    end
+    environment.class = "WARLOCK"
+    environment.cooldownDuration = newCooldown(true, 0)
+    environment.castInfo = {
+        kind = "cast",
+        name = "Pet Fallback",
+        icon = "spell-icon",
+        notInterruptible = false,
+        duration = newDuration(3, 1, 2),
+    }
+    castEvent(environment, "UNIT_SPELLCAST_START", "focus")
+    assertEqual(environment.castBar.interruptSpell, 19647)
+
+    FocusClaimOptionsPanel.scripts.OnShow(FocusClaimOptionsPanel)
+    local dropdown = environment.createdFrames[10]
+    dropdown.initialize()
+    local checkedCount = 0
+    for index = 1, #environment.dropdownButtons do
+        if environment.dropdownButtons[index].checked then
+            checkedCount = checkedCount + 1
+        end
+    end
+    assertEqual(checkedCount, 1)
 end)
 
 test("refresh events share one delayed refresh", function()
@@ -1205,7 +1498,7 @@ test("the options controls are created only when first shown", function()
     FocusClaimOptionsPanel.scripts.OnShow(FocusClaimOptionsPanel)
 
     assertEqual(initialFrames, 9)
-    assertEqual(builtFrames, 20)
+    assertEqual(builtFrames, 21)
     assertEqual(#environment.createdFrames, builtFrames)
 end)
 

@@ -9,11 +9,14 @@ focus, applying a raid marker, and announcing that focus to the group.
 
 - Set any mouseover unit as focus with `Shift / Alt / Ctrl + Left Click`
 - Remove the current focus marker and clear focus with the same shortcut over empty space
-- Move one selected raid marker to the new focus
+- Move one selected raid marker to the new focus, with an optional
+  "Prevent overwriting existing markers" toggle (WoW 12.0.7+, off by default)
+  that preserves existing marks via `/tm ~N`
 - Announce `My focus {rtN} {unit name}` to party, instance, or raid chat
 - Disable callouts while retaining focus and marker behavior
-- Support Blizzard frames and nameplates, DandersFrames, EllesmereUI,
-  Enhance QoL, and UUF unit, party, and raid frames
+- Support Blizzard frames (including party, raid-style party/raid, and ToT/FoT),
+  nameplates, `ClickCastFrames`-registered unit frames, DandersFrames,
+  EllesmereUI, Enhance QoL, and UUF unit, party, and raid frames
 - Optional, movable focus cast bar with an interrupt-readiness timeline
 
 FocusClaim owns the selected modifier and left-click combination on supported
@@ -26,6 +29,9 @@ Enter `/fc` or `/focusclaim` to open the settings panel. It contains:
 - Raid marker `1-8`
 - Modifier key `Shift / Alt / Ctrl`
 - Callout channel `Disabled / Party / Instance / Raid`
+- Prevent overwriting existing markers (12.0.7+, off by default): keeps existing
+  marks on already-marked mobs, avoids clearing the previous focus's mark, and
+  omits the fixed `{rtN}` icon from callouts
 - An optional focus cast bar, locked by default; unlock it to drag and save its position
 - Adjustable cast-bar width (120–600) and height (12–64); its icon follows the bar height
 - Editable grey, green, orange, and neutral cast-bar colors
@@ -63,6 +69,7 @@ The default English macro is:
 /stopmacro [@mouseover,noexists]
 /focus [@mouseover,exists]
 /tm [@mouseover]8
+/stopmacro [nogroup]
 /p My focus {rt8} %f
 ```
 

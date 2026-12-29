@@ -9,6 +9,7 @@ local DEFAULTS = {
     modifier = "shift",
     marker = 8,
     channel = "PARTY",
+    preserveExistingMarker = false,
     castBarEnabled = false,
     castBarLocked = true,
     castBarX = 0,
@@ -37,9 +38,9 @@ local MODIFIERS = {
 
 local CHANNELS = {
     { value = "NONE", text = L.CHANNEL_NONE },
-    { value = "PARTY", text = L.CHANNEL_PARTY, command = "p" },
-    { value = "INSTANCE", text = L.CHANNEL_INSTANCE, command = "i" },
-    { value = "RAID", text = L.CHANNEL_RAID, command = "ra" },
+    { value = "PARTY", text = L.CHANNEL_PARTY, command = "p", guard = "nogroup" },
+    { value = "INSTANCE", text = L.CHANNEL_INSTANCE, command = "i", guard = "nogroup" },
+    { value = "RAID", text = L.CHANNEL_RAID, command = "ra", guard = "nogroup:raid" },
 }
 
 local MARKERS = {}
@@ -128,6 +129,7 @@ local function NormalizeSettings()
         modifier = modifier,
         marker = marker,
         channel = channel,
+        preserveExistingMarker = settings.preserveExistingMarker == true,
         castBarEnabled = settings.castBarEnabled == true,
         castBarLocked = settings.castBarLocked ~= false,
         castBarX = x,
@@ -144,17 +146,26 @@ local function NormalizeSettings()
 end
 
 local function BuildMacro(settings)
-    local lines = {
-        "/tm [@focus]0",
-        "/clearfocus [@mouseover,noexists]",
-        "/stopmacro [@mouseover,noexists]",
-        "/focus [@mouseover,exists]",
-        "/tm [@mouseover]" .. settings.marker,
-    }
+    local preserve = settings.preserveExistingMarker == true
+    local lines = {}
+    if not preserve then
+        lines[#lines + 1] = "/tm [@focus]0"
+    end
+    lines[#lines + 1] = "/clearfocus [@mouseover,noexists]"
+    lines[#lines + 1] = "/stopmacro [@mouseover,noexists]"
+    lines[#lines + 1] = "/focus [@mouseover,exists]"
+    lines[#lines + 1] = "/tm [@mouseover]"
+        .. (preserve and "~" or "")
+        .. settings.marker
     local channel = Find(CHANNELS, settings.channel)
     if channel and channel.command then
-        lines[#lines + 1] = "/" .. channel.command .. " "
-            .. L.CALLOUT:format(settings.marker)
+        if channel.guard then
+            lines[#lines + 1] = "/stopmacro [" .. channel.guard .. "]"
+        end
+        local callout = preserve
+            and L.CALLOUT_NO_MARKER
+            or L.CALLOUT:format(settings.marker)
+        lines[#lines + 1] = "/" .. channel.command .. " " .. callout
     end
     return table.concat(lines, "\n")
 end
@@ -254,7 +265,7 @@ local function RefreshWorldBinding(plan)
     local button = addon.focusButton
     if not button then
         button = CreateFrame(
-            "CheckButton",
+            "Button",
             BUTTON_NAME,
             UIParent,
             "SecureActionButtonTemplate"
@@ -339,6 +350,7 @@ local function CreateDropdown(parent, labelText, y, options, setting)
             local option = options[index]
             local info = UIDropDownMenu_CreateInfo()
             info.text = option.text
+            info.checked = FocusClaimSettings[setting] == option.value
             info.func = function()
                 FocusClaimSettings[setting] = option.value
                 UIDropDownMenu_SetText(dropdown, option.text)
@@ -354,6 +366,28 @@ local function CreateDropdown(parent, labelText, y, options, setting)
     }
 end
 
+local function CreateCheckbox(parent, labelText, y, setting)
+    local check = CreateFrame("CheckButton", nil, parent,
+        "InterfaceOptionsCheckButtonTemplate")
+    check:SetPoint("TOPLEFT", 16, y)
+    local label = check.Text
+        or parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    if not check.Text then
+        label:SetPoint("LEFT", check, "RIGHT", 0, 0)
+    end
+    label:SetText(labelText)
+    check:SetScript("OnClick", function(self)
+        FocusClaimSettings[setting] = not not self:GetChecked()
+        addon:SettingsChanged()
+    end)
+    controls[#controls + 1] = {
+        check = check,
+        setting = setting,
+    }
+    addon.optionControls = addon.optionControls or {}
+    addon.optionControls[setting] = { check = check }
+end
+
 local function BuildOptions()
     if optionsBuilt then
         return
@@ -361,24 +395,29 @@ local function BuildOptions()
     optionsBuilt = true
 
     local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOPLEFT", 20, -20)
+    title:SetPoint("TOPLEFT", 20, -16)
     title:SetText(L.SETTING_TITLE)
-    CreateDropdown(panel, L.RAID_MARKER, -65, MARKERS, "marker")
-    CreateDropdown(panel, L.MODIFIER_KEY, -140, MODIFIERS, "modifier")
-    CreateDropdown(panel, L.CALLOUT_CHANNEL, -215, CHANNELS, "channel")
+    CreateDropdown(panel, L.RAID_MARKER, -52, MARKERS, "marker")
+    CreateDropdown(panel, L.MODIFIER_KEY, -114, MODIFIERS, "modifier")
+    CreateDropdown(panel, L.CALLOUT_CHANNEL, -176, CHANNELS, "channel")
+    CreateCheckbox(panel, L.PRESERVE_EXISTING_MARKER, -234, "preserveExistingMarker")
     if ns.castBar then
-        ns.castBar:BuildOptions(panel, -285)
+        ns.castBar:BuildOptions(panel, -274)
     end
     if panel.SetHeight then
-        panel:SetHeight(675)
+        panel:SetHeight(512)
     end
 end
 
 local function RefreshOptions()
     for index = 1, #controls do
         local control = controls[index]
-        local option = Find(control.options, FocusClaimSettings[control.setting])
-        UIDropDownMenu_SetText(control.dropdown, option and option.text or "")
+        if control.check then
+            control.check:SetChecked(FocusClaimSettings[control.setting])
+        else
+            local option = Find(control.options, FocusClaimSettings[control.setting])
+            UIDropDownMenu_SetText(control.dropdown, option and option.text or "")
+        end
     end
     if ns.castBar then
         ns.castBar:RefreshOptions()
@@ -407,6 +446,9 @@ local eventHandlers = {
     ADDON_LOADED = function(self, loadedAddon)
         if loadedAddon == ADDON_NAME then
             NormalizeSettings()
+            if self.castBar then
+                self.castBar:SettingsChanged()
+            end
         end
         self:QueueRefresh()
     end,
@@ -414,7 +456,9 @@ local eventHandlers = {
         self:QueueRefresh()
     end,
     PLAYER_REGEN_ENABLED = function(self)
-        self:QueueRefresh()
+        if self.pendingRefresh then
+            self:RefreshBindings()
+        end
     end,
     GROUP_ROSTER_UPDATE = function(self)
         self:QueueRefresh()
@@ -429,7 +473,11 @@ local eventHandlers = {
         end
 
         local frame = C_NamePlate.GetNamePlateForUnit(unit)
-        if frame and type(frame.GetAttribute) == "function" then
+        if type(frame) == "table"
+            and not (frame.IsForbidden and frame:IsForbidden())
+            and type(frame.GetAttribute) == "function"
+            and type(frame.SetAttribute) == "function"
+        then
             local plan = self.bindingPlan or CompileBindingPlan()
             ApplyPlanToFrame(frame, plan)
         end

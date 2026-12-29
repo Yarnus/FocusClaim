@@ -81,8 +81,13 @@ local function FindKnownSpellBank(spellID)
         if C_SpellBook.IsSpellKnownOrInSpellBook(spellID) then
             return "player"
         end
-    elseif IsSpellKnown and IsSpellKnown(spellID) then
-        return "player"
+    elseif IsSpellKnown then
+        if IsSpellKnown(spellID, true) then
+            return "pet"
+        end
+        if IsSpellKnown(spellID) then
+            return "player"
+        end
     end
 end
 
@@ -142,72 +147,64 @@ local function GetSpellUsability(spellID)
 end
 
 local function ColorFromCooldown(settings, cooldown)
+    local unknown = settings.castBarColors.unknown
     if not cooldown then
-        return settings.castBarColors.unknown
+        return unknown.r, unknown.g, unknown.b
     end
     local ready = cooldown:IsZero()
-    local values = {}
     local curve = C_CurveUtil and C_CurveUtil.EvaluateColorValueFromBoolean
     if not curve and BooleanValue(ready) ~= "plain" then
-        return settings.castBarColors.unknown
+        return unknown.r, unknown.g, unknown.b
     end
-    for _, component in ipairs({ "r", "g", "b" }) do
-        values[component] = EvaluateBoolean(
-            ready,
-            settings.castBarColors.orange[component],
-            settings.castBarColors.green[component]
-        )
-    end
-    return values
+    local orange = settings.castBarColors.orange
+    local green = settings.castBarColors.green
+    return EvaluateBoolean(ready, orange.r, green.r),
+        EvaluateBoolean(ready, orange.g, green.g),
+        EvaluateBoolean(ready, orange.b, green.b)
 end
 
 local function ColorForInterrupt(settings, spellID)
+    local unknown = settings.castBarColors.unknown
     local rangeKind, inRange = GetRange(spellID)
     if rangeKind == "unknown" then
-        return settings.castBarColors.unknown, rangeKind
+        return unknown.r, unknown.g, unknown.b, rangeKind
     end
     local cooldown = GetCooldown(spellID)
     if not cooldown then
-        return settings.castBarColors.unknown, rangeKind
+        return unknown.r, unknown.g, unknown.b, rangeKind
     end
     local usabilityKind, usable = GetSpellUsability(spellID)
-    if usabilityKind == "unknown"
-        or usabilityKind == "secret" and not (C_CurveUtil
-            and C_CurveUtil.EvaluateColorValueFromBoolean)
-    then
-        return settings.castBarColors.unknown, "unknown"
+    local curve = C_CurveUtil and C_CurveUtil.EvaluateColorValueFromBoolean
+    if usabilityKind == "unknown" or (usabilityKind == "secret" and not curve) then
+        return unknown.r, unknown.g, unknown.b, "unknown"
     end
+    local orange = settings.castBarColors.orange
     if rangeKind == "plain" and not inRange then
-        return settings.castBarColors.orange, rangeKind, cooldown
+        return orange.r, orange.g, orange.b, rangeKind, cooldown
     end
 
-    local readyColor = ColorFromCooldown(settings, cooldown)
-    local values = {}
-    local curve = C_CurveUtil and C_CurveUtil.EvaluateColorValueFromBoolean
-    for _, component in ipairs({ "r", "g", "b" }) do
-        local usableColor = EvaluateBoolean(
-            usable,
-            settings.castBarColors.orange[component],
-            readyColor[component]
-        )
-        if rangeKind == "secret" then
-            if not curve then
-                return settings.castBarColors.unknown, "unknown"
-            end
-            values[component] = curve(
-                inRange,
-                settings.castBarColors.orange[component],
-                usableColor
-            )
-        else
-            values[component] = usableColor
+    local readyR, readyG, readyB = ColorFromCooldown(settings, cooldown)
+    local usableR = EvaluateBoolean(usable, orange.r, readyR)
+    local usableG = EvaluateBoolean(usable, orange.g, readyG)
+    local usableB = EvaluateBoolean(usable, orange.b, readyB)
+    if rangeKind == "secret" then
+        if not curve then
+            return unknown.r, unknown.g, unknown.b, "unknown"
         end
+        return curve(inRange, orange.r, usableR),
+            curve(inRange, orange.g, usableG),
+            curve(inRange, orange.b, usableB),
+            rangeKind, cooldown, inRange
     end
-    return values, rangeKind, cooldown, inRange
+    return usableR, usableG, usableB, rangeKind, cooldown, inRange
 end
 
 local function SetTint(texture, color)
     texture:SetVertexColor(color.r, color.g, color.b, 1)
+end
+
+local function SetTintRGB(texture, r, g, b)
+    texture:SetVertexColor(r, g, b, 1)
 end
 
 local frame = CreateFrame("StatusBar", "FocusClaimFocusCastBar", UIParent)
@@ -241,10 +238,13 @@ local uninterruptibleHost = CreateFrame("Frame", nil, frame)
 uninterruptibleHost:SetAllPoints(frame)
 uninterruptibleHost:SetAlpha(0)
 local uninterruptibleOverlay = uninterruptibleHost:CreateTexture(nil, "ARTWORK", nil, 2)
-uninterruptibleOverlay:SetAllPoints(uninterruptibleHost)
+uninterruptibleOverlay:SetAllPoints(barTexture)
 uninterruptibleOverlay:SetTexture(BAR_TEXTURE)
 local textLayer = CreateFrame("Frame", nil, frame)
 textLayer:SetAllPoints(frame)
+if textLayer.SetFrameLevel and uninterruptibleHost.GetFrameLevel then
+    textLayer:SetFrameLevel(uninterruptibleHost:GetFrameLevel() + 1)
+end
 local timeText = textLayer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
 timeText:SetPoint("RIGHT", frame, "RIGHT", -5, 0)
 timeText:SetWidth(42)
@@ -300,6 +300,9 @@ local function ApplySize()
     frame:SetSize(settings.castBarWidth, settings.castBarHeight)
     iconFrame:SetSize(settings.castBarHeight, settings.castBarHeight)
     marker:SetSize(settings.castBarWidth, settings.castBarHeight)
+    if frame.SetClampRectInsets then
+        frame:SetClampRectInsets(-settings.castBarHeight, 0, 0, 0)
+    end
 end
 
 local function ApplyLock()
@@ -482,11 +485,11 @@ local function ApplyInterruptTint(duration, notInterruptible, interruptionKnown)
         return
     end
 
-    local color, rangeKind, cooldown, inRange = ColorForInterrupt(
+    local r, g, b, rangeKind, cooldown, inRange = ColorForInterrupt(
         settings,
         barManager.interruptSpell
     )
-    SetTint(barTexture, color)
+    SetTintRGB(barTexture, r, g, b)
     if not cooldown then
         HideReadySegment()
         return
@@ -500,6 +503,11 @@ local function UpdateActiveCast(configureTimer)
         return
     end
     local duration = GetCastDuration(kind)
+    local name, texture, notInterruptible = ReadCastDetails(kind)
+    if not duration and not IsSecret(name) and name == nil then
+        StopCast()
+        return
+    end
     if duration then
         if configureTimer then
             if frame.SetTimerDuration and Enum and Enum.StatusBarTimerDirection then
@@ -520,7 +528,6 @@ local function UpdateActiveCast(configureTimer)
         timeText:SetText("")
     end
 
-    local name, texture, notInterruptible = ReadCastDetails(kind)
     nameText:SetText(name)
     icon:SetTexture(texture)
     local interruptionKind = BooleanValue(notInterruptible)
@@ -529,32 +536,33 @@ local function UpdateActiveCast(configureTimer)
     ApplyInterruptTint(duration, notInterruptible, interruptionKnown)
 end
 
-local function InstallOnUpdate()
-    local sinceUpdate = 0
-    frame:SetScript("OnUpdate", function(_, elapsed)
-        if not GetSettings().castBarEnabled or not barManager.activeKind then
-            StopCast()
-            return
-        end
-        sinceUpdate = sinceUpdate + elapsed
-        if sinceUpdate < 0.1 then
-            return
-        end
-        sinceUpdate = 0
-        UpdateActiveCast(false)
-    end)
+local sinceUpdate = 0
+local function OnCastBarUpdate(_, elapsed)
+    if not GetSettings().castBarEnabled or not barManager.activeKind then
+        StopCast()
+        return
+    end
+    sinceUpdate = sinceUpdate + elapsed
+    if sinceUpdate < 0.1 then
+        return
+    end
+    sinceUpdate = 0
+    UpdateActiveCast(false)
 end
 
-local function StartCast(kind)
+local function StartCast(kind, preserveSpell)
     if not GetSettings().castBarEnabled then
         return
     end
     barManager.activeKind = kind
-    barManager.interruptSpell = FindInterruptSpell()
+    if not preserveSpell or not barManager.interruptSpell then
+        barManager.interruptSpell = FindInterruptSpell()
+    end
+    sinceUpdate = 0
     iconFrame:Show()
     previewText:SetText("")
     frame:Show()
-    InstallOnUpdate()
+    frame:SetScript("OnUpdate", OnCastBarUpdate)
     UpdateActiveCast(true)
 end
 
@@ -587,19 +595,25 @@ local function RefreshCurrentCast()
     StartCast(kind)
 end
 
-local function RefreshActiveCast()
+local function RefreshActiveCast(refreshSpell)
     if not GetSettings().castBarEnabled or not barManager.activeKind then
         return
     end
-    barManager.interruptSpell = FindInterruptSpell()
+    if refreshSpell then
+        barManager.interruptSpell = FindInterruptSpell()
+    end
     UpdateActiveCast(false)
 end
 
+local SyncEvents
+
 function barManager:SettingsChanged()
+    SyncEvents()
     ApplyLock()
     ApplySize()
     ApplyPosition()
     if GetSettings().castBarEnabled then
+        self.interruptSpell = FindInterruptSpell()
         RefreshCurrentCast()
     else
         StopCast()
@@ -608,7 +622,9 @@ end
 
 function barManager:OptionChanged(setting)
     if setting == "castBarEnabled" then
+        SyncEvents()
         if GetSettings().castBarEnabled then
+            self.interruptSpell = FindInterruptSpell()
             RefreshCurrentCast()
         else
             StopCast()
@@ -631,6 +647,8 @@ end
 function barManager:ColorsChanged()
     if self.activeKind then
         UpdateActiveCast(false)
+    elseif GetSettings().castBarEnabled and not GetSettings().castBarLocked then
+        SetTint(barTexture, GetSettings().castBarColors.unknown)
     end
 end
 
@@ -643,8 +661,10 @@ function barManager:BuildOptions(parent, y)
         local check = CreateFrame("CheckButton", nil, parent,
             "InterfaceOptionsCheckButtonTemplate")
         check:SetPoint("TOPLEFT", 16, y - offset)
-        local label = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        label:SetPoint("LEFT", check, "RIGHT", 0, 0)
+        local label = check.Text or parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        if not check.Text then
+            label:SetPoint("LEFT", check, "RIGHT", 0, 0)
+        end
         label:SetText(labelText)
         check:SetScript("OnClick", function(self)
             GetSettings()[setting] = not not self:GetChecked()
@@ -653,13 +673,13 @@ function barManager:BuildOptions(parent, y)
         self.optionControls[setting] = { check = check }
     end
 
-    CreateCheck("castBarEnabled", L.CASTBAR_ENABLE, 30)
-    CreateCheck("castBarLocked", L.CASTBAR_LOCK, 58)
+    CreateCheck("castBarEnabled", L.CASTBAR_ENABLE, 28)
+    CreateCheck("castBarLocked", L.CASTBAR_LOCK, 56)
 
-    local function CreateSizeInput(setting, labelText, offset)
+    local function CreateSizeInput(setting, labelText, x, offset)
         local limits = ns.castBarSizeLimits[setting]
         local label = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        label:SetPoint("TOPLEFT", 20, y - offset)
+        label:SetPoint("TOPLEFT", x, y - offset)
         label:SetText(labelText:format(limits.min, limits.max))
         local input = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
         input:SetSize(60, 24)
@@ -687,23 +707,30 @@ function barManager:BuildOptions(parent, y)
         self.optionControls[setting] = { input = input }
     end
 
-    CreateSizeInput("castBarWidth", L.CASTBAR_WIDTH, 94)
-    CreateSizeInput("castBarHeight", L.CASTBAR_HEIGHT, 126)
+    CreateSizeInput("castBarWidth", L.CASTBAR_WIDTH, 20, 92)
+    CreateSizeInput("castBarHeight", L.CASTBAR_HEIGHT, 245, 92)
 
     local colorsHeader = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    colorsHeader:SetPoint("TOPLEFT", 20, y - 162)
+    colorsHeader:SetPoint("TOPLEFT", 20, y - 130)
     colorsHeader:SetText(L.CASTBAR_COLORS)
     for index = 1, #COLOR_KEYS do
         local key = COLOR_KEYS[index]
-        local rowY = y - 188 - (index - 1) * 34
+        local col = (index - 1) % 2
+        local row = math.floor((index - 1) / 2)
+        local colX = col == 0 and 20 or 245
+        local rowY = y - 158 - row * 34
         local label = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-        label:SetPoint("TOPLEFT", 20, rowY)
+        label:SetPoint("TOPLEFT", colX, rowY)
         label:SetText(COLOR_LABELS[key])
         local button = CreateFrame("Button", nil, parent)
         button:SetSize(32, 18)
-        button:SetPoint("TOPLEFT", 250, rowY + 2)
+        button:SetPoint("TOPLEFT", colX + 165, rowY + 2)
+        local border = button:CreateTexture(nil, "BACKGROUND")
+        border:SetAllPoints(button)
+        border:SetColorTexture(0.7, 0.7, 0.7, 0.8)
         button.swatch = button:CreateTexture(nil, "ARTWORK")
-        button.swatch:SetAllPoints(button)
+        button.swatch:SetPoint("TOPLEFT", button, "TOPLEFT", 1, -1)
+        button.swatch:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -1, 1)
         button:SetScript("OnClick", function()
             self:OpenColorPicker(key, button.swatch)
         end)
@@ -784,91 +811,44 @@ frame:SetScript("OnDragStop", function(self)
     local parentX, parentY = UIParent:GetCenter()
     if x and y and parentX and parentY then
         local settings = GetSettings()
-        settings.castBarX = x - parentX
-        settings.castBarY = y - parentY
+        settings.castBarX = math.floor(x - parentX + 0.5)
+        settings.castBarY = math.floor(y - parentY + 0.5)
         ApplyPosition()
     end
 end)
+frame:SetScript("OnHide", function(self)
+    self:StopMovingOrSizing()
+end)
 
-local CAST_EVENTS = {
+local START_EVENTS = {
     UNIT_SPELLCAST_START = "cast",
-    UNIT_SPELLCAST_DELAYED = "cast",
     UNIT_SPELLCAST_CHANNEL_START = "channel",
-    UNIT_SPELLCAST_CHANNEL_UPDATE = "channel",
     UNIT_SPELLCAST_EMPOWER_START = "empowered",
+}
+local UPDATE_EVENTS = {
+    UNIT_SPELLCAST_DELAYED = "cast",
+    UNIT_SPELLCAST_CHANNEL_UPDATE = "channel",
     UNIT_SPELLCAST_EMPOWER_UPDATE = "empowered",
 }
-local STOP_EVENTS = {
-    UNIT_SPELLCAST_STOP = true,
-    UNIT_SPELLCAST_FAILED = true,
-    UNIT_SPELLCAST_INTERRUPTED = true,
-    UNIT_SPELLCAST_CHANNEL_STOP = true,
-    UNIT_SPELLCAST_EMPOWER_STOP = true,
+local STOP_EVENT_KINDS = {
+    UNIT_SPELLCAST_STOP = "cast",
+    UNIT_SPELLCAST_INTERRUPTED = "any",
+    UNIT_SPELLCAST_CHANNEL_STOP = "channel",
+    UNIT_SPELLCAST_EMPOWER_STOP = "empowered",
 }
 local REFRESH_EVENTS = {
     UNIT_SPELLCAST_INTERRUPTIBLE = true,
     UNIT_SPELLCAST_NOT_INTERRUPTIBLE = true,
 }
-local UNIT_EVENTS = {}
-for event in pairs(CAST_EVENTS) do UNIT_EVENTS[event] = true end
-for event in pairs(STOP_EVENTS) do UNIT_EVENTS[event] = true end
+local UNIT_EVENTS = {
+    UNIT_SPELLCAST_FAILED = true,
+}
+for event in pairs(START_EVENTS) do UNIT_EVENTS[event] = true end
+for event in pairs(UPDATE_EVENTS) do UNIT_EVENTS[event] = true end
+for event in pairs(STOP_EVENT_KINDS) do UNIT_EVENTS[event] = true end
 for event in pairs(REFRESH_EVENTS) do UNIT_EVENTS[event] = true end
 
-local function HandleEvent(_, event, ...)
-    local firstArg = ...
-    if event == "ADDON_LOADED" then
-        if firstArg == "FocusClaim" then
-            barManager:SettingsChanged()
-        end
-        return
-    end
-    if event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_FOCUS_CHANGED" then
-        RefreshCurrentCast()
-        return
-    end
-    if event == "UNIT_PET" then
-        if firstArg ~= "player" or not GetSettings().castBarEnabled then
-            return
-        end
-        barManager.interruptSpell = FindInterruptSpell()
-        RefreshActiveCast()
-        return
-    end
-    if event == "SPELLS_CHANGED" or event == "PLAYER_SPECIALIZATION_CHANGED"
-        or event == "PLAYER_TALENT_UPDATE"
-    then
-        if GetSettings().castBarEnabled then
-            barManager.interruptSpell = FindInterruptSpell()
-            RefreshActiveCast()
-        end
-        return
-    end
-    if event == "SPELL_UPDATE_COOLDOWN" or event == "SPELL_UPDATE_USABLE" then
-        if GetSettings().castBarEnabled then
-            RefreshActiveCast()
-        end
-        return
-    end
-    if UNIT_EVENTS[event] then
-        if not GetSettings().castBarEnabled then
-            return
-        end
-        if firstArg ~= "focus" then
-            return
-        end
-        if CAST_EVENTS[event] then
-            StartCast(CAST_EVENTS[event])
-        elseif STOP_EVENTS[event] then
-            StopCast()
-        else
-            RefreshActiveCast()
-        end
-    end
-end
-
-eventFrame:SetScript("OnEvent", HandleEvent)
-local events = {
-    "ADDON_LOADED",
+local GLOBAL_EVENTS = {
     "PLAYER_ENTERING_WORLD",
     "PLAYER_FOCUS_CHANGED",
     "SPELLS_CHANGED",
@@ -878,19 +858,100 @@ local events = {
     "SPELL_UPDATE_COOLDOWN",
     "SPELL_UPDATE_USABLE",
 }
-for index = 1, #events do
-    pcall(eventFrame.RegisterEvent, eventFrame, events[index])
-end
-for event in pairs(UNIT_EVENTS) do
-    if eventFrame.RegisterUnitEvent then
-        pcall(eventFrame.RegisterUnitEvent, eventFrame, event, "focus")
+
+local eventsRegistered = false
+SyncEvents = function()
+    local shouldRegister = GetSettings().castBarEnabled == true
+    if shouldRegister == eventsRegistered then
+        return
+    end
+    if shouldRegister then
+        for index = 1, #GLOBAL_EVENTS do
+            pcall(eventFrame.RegisterEvent, eventFrame, GLOBAL_EVENTS[index])
+        end
+        for event in pairs(UNIT_EVENTS) do
+            if eventFrame.RegisterUnitEvent then
+                pcall(eventFrame.RegisterUnitEvent, eventFrame, event, "focus")
+            else
+                pcall(eventFrame.RegisterEvent, eventFrame, event)
+            end
+        end
+        eventsRegistered = true
     else
-        pcall(eventFrame.RegisterEvent, eventFrame, event)
+        if eventFrame.UnregisterAllEvents then
+            pcall(eventFrame.UnregisterAllEvents, eventFrame)
+        end
+        eventsRegistered = false
     end
 end
 
+local function HandleEvent(_, event, ...)
+    local firstArg = ...
+    if not GetSettings().castBarEnabled then
+        return
+    end
+    if event == "PLAYER_ENTERING_WORLD" then
+        barManager.interruptSpell = FindInterruptSpell()
+        RefreshCurrentCast()
+        return
+    end
+    if event == "PLAYER_FOCUS_CHANGED" then
+        RefreshCurrentCast()
+        return
+    end
+    if event == "UNIT_PET" then
+        if firstArg ~= "player" then
+            return
+        end
+        barManager.interruptSpell = FindInterruptSpell()
+        RefreshActiveCast(false)
+        return
+    end
+    if event == "SPELLS_CHANGED" or event == "PLAYER_SPECIALIZATION_CHANGED"
+        or event == "PLAYER_TALENT_UPDATE"
+    then
+        barManager.interruptSpell = FindInterruptSpell()
+        RefreshActiveCast(false)
+        return
+    end
+    if event == "SPELL_UPDATE_COOLDOWN" or event == "SPELL_UPDATE_USABLE" then
+        RefreshActiveCast(false)
+        return
+    end
+    if UNIT_EVENTS[event] then
+        if firstArg ~= "focus" then
+            return
+        end
+        if START_EVENTS[event] then
+            StartCast(START_EVENTS[event], false)
+        elseif UPDATE_EVENTS[event] then
+            StartCast(UPDATE_EVENTS[event], true)
+        elseif event == "UNIT_SPELLCAST_FAILED" then
+            if barManager.activeKind == "cast" then
+                local duration = GetCastDuration("cast")
+                local name = ReadCastDetails("cast")
+                if not duration and not IsSecret(name) and name == nil then
+                    StopCast()
+                end
+            end
+        elseif STOP_EVENT_KINDS[event] then
+            local stopKind = STOP_EVENT_KINDS[event]
+            if stopKind == "any" or barManager.activeKind == stopKind then
+                StopCast()
+            end
+        else
+            RefreshActiveCast(false)
+        end
+    end
+end
+
+eventFrame:SetScript("OnEvent", HandleEvent)
+
+SyncEvents()
 ApplyLock()
+ApplySize()
 ApplyPosition()
 if GetSettings().castBarEnabled then
+    barManager.interruptSpell = FindInterruptSpell()
     RefreshCurrentCast()
 end
